@@ -325,20 +325,63 @@ else
   echo "   build it: ./mvnw -q -pl loadtest -am package"
 fi
 
+# Docker, as whichever user actually has the images.
+#
+# This script needs root for dd, sgdisk, mkfs and mount, so it runs under sudo -- and root's docker
+# is not the one holding the images. On this host fred runs ROOTLESS docker with its graph at
+# ~/.local/share/docker, while root's daemon at /var/lib/docker is empty. A build therefore reported
+# "MISSING locally: eclipse-temurin:21-jdk" for all three images and produced a key with no payload,
+# while `docker images` as fred listed them all. Silent, and only visible as a warning in the middle
+# of otherwise successful output.
+#
+# So: if docker is unreachable or has no images as root, drop to the invoking user and point at
+# their rootless socket.
+docker_cli() {
+  if [ -n "${DOCKER_AS_USER:-}" ]; then
+    local uid; uid=$(id -u "$DOCKER_AS_USER")
+    sudo -n -u "$DOCKER_AS_USER" env \
+      XDG_RUNTIME_DIR="/run/user/$uid" \
+      DOCKER_HOST="unix:///run/user/$uid/docker.sock" \
+      docker "$@"
+  else
+    docker "$@"
+  fi
+}
+
+DOCKER_AS_USER=""
+if ! docker info >/dev/null 2>&1 && [ -n "${SUDO_USER:-}" ]; then
+  DOCKER_AS_USER=$SUDO_USER
+elif [ -n "${SUDO_USER:-}" ] && ! docker image inspect ${IMAGES%% *} >/dev/null 2>&1; then
+  # Reachable but does not have the images: almost certainly the wrong daemon.
+  DOCKER_AS_USER=$SUDO_USER
+fi
+
 echo "== images"
-if docker info >/dev/null 2>&1; then
+if [ -n "$DOCKER_AS_USER" ]; then
+  echo "   using $DOCKER_AS_USER's docker (root's daemon has no images)"
+fi
+if docker_cli info >/dev/null 2>&1; then
   for ref in $IMAGES; do
     name=$(echo "$ref" | tr '/:' '--')
-    if docker image inspect "$ref" >/dev/null 2>&1; then
-      docker save "$ref" -o "$MNT/images/$name.tar" && echo "$ref" > "$MNT/images/$name.ref" &&
+    if docker_cli image inspect "$ref" >/dev/null 2>&1; then
+      # `> file` rather than `docker save -o file`, because docker may be running as the invoking
+      # user while $MNT was created by root's mktemp at mode 700: `-o` makes docker open the path
+      # itself and it gets "permission denied", whereas a redirect is performed by this shell, which
+      # is root, and docker only writes to the descriptor it inherits.
+      if docker_cli save "$ref" > "$MNT/images/$name.tar"; then
+        echo "$ref" > "$MNT/images/$name.ref"
         echo "   saved $ref ($(( $(stat -c %s "$MNT/images/$name.tar") / 1048576 )) MB)"
+      else
+        rm -f "$MNT/images/$name.tar"
+        echo "   FAILED to save $ref -- the key will have no payload for it"
+      fi
     else
       echo "   MISSING locally: $ref -- docker pull it first, or the target has to pull it over wi-fi"
     fi
   done
   # Cell C cannot run without iouring-control, and a key that is missing it fails on the second
   # machine rather than here, which is the expensive place to find out.
-  if ! docker image inspect iouring-control:latest >/dev/null 2>&1; then
+  if ! docker_cli image inspect iouring-control:latest >/dev/null 2>&1; then
     echo "   WARNING: iouring-control:latest is not built, so cell C has no client."
     echo "            docker build --network=host -t iouring-control:latest \\"
     echo "              $REPO/benchmark-report/c-control/"
@@ -395,7 +438,7 @@ cat <<EOF
    Leave Secure Boot ON; shim and grub are untouched and signed.
 
    Then type nothing. The CIDATA label makes this key a cloud-init NoCloud seed, so cloud-init
-   mounts it, runs `go`, and logs to results/boot-<timestamp>.log on the key itself. `go` does the
+   mounts it, runs go, and logs to results/boot-<timestamp>.log on the key itself. go does the
    bring-up and then the readiness gate.
 
    If no results/boot-*.log appears, cloud-init did not fire. The fallback is one line:
