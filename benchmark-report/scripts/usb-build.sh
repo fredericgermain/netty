@@ -67,9 +67,10 @@ done
 die() {
   echo "FATAL: $*" >&2
   # A USB disk that drops off the bus mid-build makes every step after it fail with something that
-  # sounds like a filesystem or partition problem -- a Fanxiang FF951 256 GB (Silicon Motion
-  # SM2320) left the bus during mkfs and reported only "mkfs.ext4: Input/output error", which sent
-  # the investigation at ext4 rather than at usb. Say which it actually was.
+  # sounds like a filesystem or partition problem. A Fanxiang FF951 256 GB (Silicon Motion SM2320)
+  # stalled its UAS command queue during mkfs and reported only "mkfs.ext4: Input/output error",
+  # which sent the investigation at ext4 and then at the hub, when the cause was in dmesg all along
+  # as uas_eh_device_reset_handler. Say which layer actually broke.
   if [ -n "${DEV:-}" ] && [ ! -b "$DEV" ]; then
     cat >&2 <<EOM
        NOTE: $DEV is no longer a block device. The drive left the bus during the build, so this is
@@ -175,21 +176,7 @@ partprobe "$DEV" 2>/dev/null || true
 sleep 2
 part=$(lsblk -lno NAME,PARTLABEL "$DEV" | awk '$2 == "CIDATA" {print "/dev/"$1; exit}')
 [ -n "$part" ] || die "the new partition did not appear; check lsblk $DEV"
-# -E nodiscard is not a tuning choice, it is what stops this step killing the drive.
-#
-# mkfs.ext4 issues a BLKDISCARD over the whole partition before writing anything, on any device that
-# claims to support it. A whole-device TRIM is one of the standard ways to make a cheap USB bridge
-# time out and reset, and that is exactly what happened here twice: a Fanxiang FF951 (Silicon Motion
-# SM2320) took 6.5 GB of sequential dd at 401 MB/s without a complaint and then left the bus the
-# moment mkfs started -- on two different ports, at both 232 GB and 32 GB, with the kernel reporting
-# "attempt power cycle" and then "unable to enumerate USB device". dd never discards; mkfs does.
-#
-# Discarding gains nothing here anyway: the partition was created seconds ago inside space the ISO
-# write already rewrote. lazy_itable_init and lazy_journal_init keep the rest of mkfs from being a
-# large write burst of its own, for the same reason.
-mkfs.ext4 -q -L CIDATA \
-  -E nodiscard,lazy_itable_init=1,lazy_journal_init=1 \
-  "$part" || die "mkfs failed on $part"
+mkfs.ext4 -q -L CIDATA "$part" || die "mkfs failed on $part"
 
 MNT=$(mktemp -d)
 mount "$part" "$MNT" || die "could not mount $part"
