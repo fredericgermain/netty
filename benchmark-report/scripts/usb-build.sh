@@ -58,17 +58,70 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-die() { echo "FATAL: $*" >&2; exit 1; }
+die() {
+  echo "FATAL: $*" >&2
+  # A USB disk that drops off the bus mid-build makes every step after it fail with something that
+  # sounds like a filesystem or partition problem -- a Fanxiang FF951 256 GB (Silicon Motion
+  # SM2320) left the bus during mkfs and reported only "mkfs.ext4: Input/output error", which sent
+  # the investigation at ext4 rather than at usb. Say which it actually was.
+  if [ -n "${DEV:-}" ] && [ ! -b "$DEV" ]; then
+    cat >&2 <<EOM
+       NOTE: $DEV is no longer a block device. The drive left the bus during the build, so this is
+       an enumeration or power failure, not a filesystem one. Confirm with:
+         dmesg | tail -20          # look for "not accepting address" or "error -71"
+       Re-seat it, preferably on a different physical port, and re-run. A USB SSD under a sustained
+       multi-gigabyte write draws real power and gets hot; a port that enumerates it fine at idle
+       can still drop it under load.
+EOM
+  fi
+  exit 1
+}
 [ -n "$ISO" ] || die "--iso is required"
 [ -n "$DEV" ] || die "--dev is required; there is no default"
 [ -f "$ISO" ] || die "ISO not found: $ISO"
 [ -b "$DEV" ] || die "not a block device: $DEV"
 
+# This writes a partition table, so it wants the whole disk. A partition would get the ISO dd'd
+# into it and then be handed to sgdisk, which is not a recoverable kind of wrong.
+dev_type=$(lsblk -dno TYPE "$DEV" 2>/dev/null | tr -d ' ')
+if [ "$dev_type" = part ]; then
+  die "$DEV is a partition. Pass the whole disk: /dev/$(lsblk -dno PKNAME "$DEV" 2>/dev/null | tr -d ' ')"
+fi
+[ "$dev_type" = disk ] || die "$DEV is a '${dev_type:-unknown}', not a disk"
+
+# The name to look up in sysfs. NOT `${name%%[0-9]*}`: that turns nvme0n1 into "nvme", so every
+# lookup below silently found nothing and the refusal said "transport unknown" when it meant "I
+# could not parse the name". It refused either way, but for the wrong reason.
 base=$(basename "$DEV")
-base=${base%%[0-9]*}
-[ "$(cat "/sys/block/$base/removable" 2>/dev/null)" = 1 ] ||
-  die "$DEV ($base) is not removable. Refusing: this script overwrites the whole device."
-mount | grep -q "^$DEV" && die "$DEV has mounted partitions; unmount them first"
+
+# Refuse anything that is not externally attached, because this overwrites the whole device.
+#
+# `removable` alone is NOT that test, and it cost a build: a Fanxiang FF951 256 GB USB SSD
+# (Silicon Motion SM2320) reports `removable=0` and was refused. That flag means "the MEDIUM can be
+# ejected from the drive" -- true of a card reader or a classic flash stick, false of any USB SSD,
+# which presents as a fixed disk that happens to hang off USB. `rotational` is no help either: the
+# same drive reports 1.
+#
+# The question that actually matters is whether the disk is external, so ask the transport. Accept
+# removable media or a USB-attached disk; refuse everything else, which still rules out every
+# internal nvme and SATA disk on this host.
+dev_tran=$(lsblk -dno TRAN "/dev/$base" 2>/dev/null | tr -d ' ')
+dev_removable=$(cat "/sys/block/$base/removable" 2>/dev/null)
+# sysfs fallback for the case where lsblk reports no transport: a USB-attached disk's device path
+# runs through a usb controller (".../usb4/4-2/..."), an nvme or SATA one does not.
+case "$(readlink -f "/sys/block/$base" 2>/dev/null)" in
+  */usb*) dev_usbpath=yes ;;
+  *)      dev_usbpath=no  ;;
+esac
+if [ "$dev_removable" != 1 ] && [ "$dev_tran" != usb ] && [ "$dev_usbpath" != yes ]; then
+  die "$DEV ($base) is not removable and not USB-attached (transport='${dev_tran:-unknown}', removable='${dev_removable:-unknown}'). Refusing: this script overwrites the whole device."
+fi
+
+# Mounted anywhere means in use, whatever it is. This also catches the case of being handed the
+# device that holds this host's own root or /home.
+if findmnt -rno SOURCE | grep -q "^$DEV"; then
+  die "$DEV has mounted partitions ($(findmnt -rno SOURCE,TARGET | awk -v d="$DEV" '$1 ~ "^"d {printf "%s on %s ", $1, $2}')); unmount them first"
+fi
 
 echo "== target"
 lsblk -o NAME,SIZE,MODEL,TRAN,RM,MOUNTPOINT "$DEV"
