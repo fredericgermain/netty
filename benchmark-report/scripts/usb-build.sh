@@ -25,6 +25,11 @@ set -u
 ISO="" ; DEV="" ; CONFIRM=0
 REPO=$(cd "$(dirname "$0")/../.." && pwd)
 WIFI_SRC="${WIFI_SRC:-}"
+# How big the data partition is. NOT the whole remaining device, which is what `--new=0:0:0` did: on
+# a 238 GB USB SSD that made a 232 GB ext4 whose inode tables are gigabytes of writes, for a payload
+# of 1.7 GB of images and results that have never exceeded a few hundred MB. The old 29 GB key gave
+# 23 GB and ran at 8% used. Space past this is left unallocated and can be added later.
+DATA_SIZE="${DATA_SIZE:-32G}"
 # An ssh public key so the booted machine can be driven from the other one. Public key material, so
 # it is safe on removable media -- unlike wifi.conf, which is not. The default is this host's own
 # key, because the useful direction is thor -> the machine under test: a session driven from its own
@@ -51,6 +56,7 @@ while [ $# -gt 0 ]; do
     --iso) ISO=$2; shift 2 ;;
     --dev) DEV=$2; shift 2 ;;
     --wifi) WIFI_SRC=$2; shift 2 ;;
+    --data-size) DATA_SIZE=$2; shift 2 ;;
     --ssh-key) SSH_KEY=$2; shift 2 ;;
     --no-ssh-key) SSH_KEY=""; shift ;;
     --yes) CONFIRM=1; shift ;;
@@ -139,8 +145,11 @@ fi
   die "could not read the size of $DEV (tried /sys/block/$base/size and blockdev)"
 size_gb=$(( size_bytes / 1000000000 ))
 iso_gb=$(( $(stat -c %s "$ISO") / 1000000000 ))
-echo "   device ${size_gb} GB, iso ${iso_gb} GB, leaving about $(( size_gb - iso_gb - 1 )) GB for data"
-[ $(( size_gb - iso_gb )) -ge 8 ] || die "need at least 8 GB free after the ISO for images and results"
+data_gb=${DATA_SIZE%G}
+echo "   device ${size_gb} GB, iso ${iso_gb} GB, data partition ${data_gb} GB, $(( size_gb - iso_gb - data_gb )) GB left unallocated"
+[ $(( size_gb - iso_gb )) -ge "$data_gb" ] ||
+  die "a ${data_gb} GB data partition does not fit after the ISO on a ${size_gb} GB device; lower --data-size"
+[ "$data_gb" -ge 8 ] || die "--data-size ${data_gb}G is too small: the images alone are 1.7 GB and docker unpacks them"
 
 if [ "$CONFIRM" != 1 ]; then
   echo
@@ -160,7 +169,8 @@ sync
 # the real end of the device first, which dd left pointing at the end of the ISO image.
 echo "== adding the data partition (labelled CIDATA)"
 sgdisk --move-second-header "$DEV" >/dev/null 2>&1 || true
-sgdisk --new=0:0:0 --change-name=0:CIDATA "$DEV" >/dev/null || die "sgdisk could not add a partition"
+sgdisk --new=0:0:+"$DATA_SIZE" --change-name=0:CIDATA "$DEV" >/dev/null ||
+  die "sgdisk could not add a ${DATA_SIZE} partition"
 partprobe "$DEV" 2>/dev/null || true
 sleep 2
 part=$(lsblk -lno NAME,PARTLABEL "$DEV" | awk '$2 == "CIDATA" {print "/dev/"$1; exit}')
