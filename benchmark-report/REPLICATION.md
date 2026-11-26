@@ -149,22 +149,71 @@ The image is **`ubuntu-26.04.1-desktop-amd64.iso`**, 6,482,409,472 bytes, sha256
 `releases.ubuntu.com/resolute/SHA256SUMS` on 2026-11-17. Verify any replacement copy the same way
 before writing it: a truncated ISO costs a boot cycle on the other machine to discover.
 
+
+### The drive it is written to, and the quirk that makes that possible
+
+The current target is a **Fanxiang FF951 256 GB USB SSD** (Silicon Motion SM2320), replacing a 29 GB
+flash key. It is worth the swap -- 677 MB/s on a direct USB3 root port, 330 MB/s through the dock
+hub, against roughly 25 MB/s before -- but it does not work out of the box:
+
+**Its UAS implementation stalls whenever the kernel has several tagged commands outstanding**, and
+the error handler cannot then recover the device; it leaves the bus and needs a physical re-plug.
+The signature is in `dmesg`, not in the tool that fails:
+
+```
+scsi host0: uas_eh_device_reset_handler ...
+sd 0:0:0:0: [sda] tag#N CDB: Write(10) 2a 00 ...     (several tags inflight)
+```
+
+What makes it easy to misdiagnose is that **large sequential I/O is completely fine**. `dd bs=4M`
+writes the whole 6.5 GB ISO at full speed with no errors, because it keeps almost nothing queued; it
+is `mkfs` and the small-file copies that kill it, within seconds. Three plausible causes were chased
+first and all three were wrong: the whole-device TRIM `mkfs` issues (the hung commands are
+`Write(10)`; a discard would be `UNMAP` 0x42), the dock hub's power (it also failed on a direct root
+port, and it builds fine through the hub once UAS is off), and a faulty drive (it does sustained
+sequential I/O at 400+ MB/s with zero errors).
+
+The fix is the usb-storage `u` (IGNORE_UAS) quirk, which binds it with BOT instead -- no command
+queue, and then a plain `mkfs.ext4` including its TRIM completes without complaint:
+
+```
+usb-storage.quirks=090c:2320:u
+```
+
+**This is managed by ansible**, as `roles/infra/usb_quirks` in `~/ansible`, applied to thor from
+`playbooks/thor.yml` and to nvnano from `playbooks/layer1_foundation.yml`. It has to be persistent:
+the runtime form lives in `/sys/module/usb_storage/parameters/quirks` and is lost on every boot, so
+a rebuild after a reboot silently binds `uas` again and fails exactly as before.
+
+Two things that cost a build each, if `usb-build.sh` is ever run by hand:
+
+- **Stage the ISO locally first.** `/mnt/crypt8T` is an NFS mount that reads at 16 MB/s, which
+  throttled the whole build to 25 MB/s and hid the drive's real speed entirely.
+- **Docker may not be the one you think.** The build runs under `sudo`, and on thor the images live
+  in fred's *rootless* docker; root's daemon at `/var/lib/docker` is empty. `usb-build.sh` falls
+  back to the invoking user's socket, but a build that cannot reach it produces a bootable key with
+  no payload at all.
+
 What has to fit beside it, measured rather than estimated:
 
 | on `CIDATA` | size |
 |---|---|
-| `eclipse-temurin:21-jdk` | 729 MB |
-| `eclipse-temurin:21-jdk-alpine` | 554 MB |
-| `iouring-control:latest` (cell C's client) | 1.29 GB |
+| `eclipse-temurin:21-jdk` | 219 MB |
+| `eclipse-temurin:21-jdk-alpine` | 176 MB |
+| `iouring-control:latest` (cell C's client) | 305 MB |
 | `loadtest.jar` | 22 MB |
-| docker graph, once the tars are loaded | roughly the same again |
+| debs (offline fallback) | 2.3 MB |
+| docker graph, once the tars are loaded | roughly 3x the tars |
 
-So about 2.6 GB of image tars, and the graph they unpack into. A 16 GB key clears the script's 8 GB
-check with around 9.5 GB for the partition and works; **32 GB is the comfortable size** once the
-graph and several rounds of results are on it. Nothing is remastered: a rebuilt squashfs is a second
-thing that can silently differ between two boots, and the whole value of one key on two machines is
-that the image is byte-identical. Everything variable lives on `CIDATA`, where it can be
-inspected.
+So about 700 MB of image tars and 728 MB on the partition as built, against a graph that unpacks to
+roughly 3x the tars. `usb-build.sh` caps the data partition at **32 GB** (`--data-size`), which runs
+at 3% used and leaves plenty for the graph and many rounds of results; it refuses anything under
+8 GB. The rest of a larger device is left unallocated deliberately -- an earlier build took all 232
+GB of the SSD and spent minutes writing inode tables for a payload under a gigabyte.
+
+Nothing is remastered: a rebuilt squashfs is a second thing that can silently differ between two
+boots, and the whole value of one key on two machines is that the image is byte-identical.
+Everything variable lives on `CIDATA`, where it can be inspected.
 
 The kernel arguments are **already in the key's boot menu**: `usb-build.sh` patches the ISO's own
 `grub.cfg` so entry 0, the default, carries `toram systemd.unit=multi-user.target`. `toram` makes the
