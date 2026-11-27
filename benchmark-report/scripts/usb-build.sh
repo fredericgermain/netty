@@ -1,6 +1,6 @@
 #!/bin/bash
-# Build the replication USB key: a stock Ubuntu live ISO, plus a persistent CIDATA partition
-# carrying everything the sweeps need.
+# Build the replication USB key: a stock Ubuntu live ISO, plus a persistent BENCHDATA partition
+# carrying everything the sweeps need and a tiny CIDATA partition carrying the cloud-init seed.
 #
 #   scripts/usb-build.sh --iso ubuntu-26.04.1-desktop-amd64.iso --dev /dev/sdX --yes
 #
@@ -12,13 +12,17 @@
 # construction. A stock ISO plus a data partition keeps the image byte-identical and puts everything
 # variable in one place that can be inspected.
 #
-# Why the data partition is called CIDATA and not something descriptive: that is the only filesystem
-# label cloud-init's NoCloud datasource looks for. The partition is the results volume AND the
-# cloud-init seed, so booting the key runs the whole bring-up with nothing typed. Dual duty, one
-# partition, no repartitioning.
+# Why two partitions. cloud-init's NoCloud datasource only reads a seed from a filesystem labelled
+# CIDATA whose TYPE is vfat or iso9660 (DataSourceNoCloud._get_devices). The data volume has to be
+# ext4: docker's overlay2 needs it, and wifi.conf needs a real mode 600. The first key put both jobs
+# on one ext4 partition labelled CIDATA. ds-identify, the shell pre-check, has no type filter, so it
+# reported NoCloud found and enabled cloud-init; the datasource itself then skipped the ext4 volume
+# and used the ISO's own empty seed in /var/lib/cloud/seed/nocloud instead. cloud-init finished
+# "done" with empty user-data, and nothing ran (2026-11-27, first boot on the 9380). So the seed
+# lives on a 16 MiB vfat CIDATA, and everything else on ext4 BENCHDATA.
 #
 # Boot it with `toram` on the kernel command line so the session is RAM-resident and no state
-# accumulates between the two machines. CIDATA stays on the key and is the only thing that
+# accumulates between the two machines. BENCHDATA stays on the key and is the only thing that
 # persists, which is deliberate: it holds the raw output.
 
 set -u
@@ -44,12 +48,15 @@ SSH_KEY="${SSH_KEY:-$HOME/.ssh/id_ed25519_fred_thor.pub}"
 #   iouring-control:latest  cell C's client, echo_bench_stock from pinned upstream SHAs. Build it
 #                           with: docker build --network=host -t iouring-control:latest c-control/
 IMAGES="${IMAGES:-eclipse-temurin:21-jdk eclipse-temurin:21-jdk-alpine iouring-control:latest}"
-# No libsmbios-bin: it does not exist in Ubuntu 26.04, and the thermal mode now goes through
-# /sys/firmware/acpi/platform_profile, which needs no package. openssh-server is here because
-# usb-setup.sh's ssh step needs it offline, and iw because the regulatory-domain fix needs it --
-# which is a deadlock otherwise: no iw until apt works, no apt until wi-fi works, and wi-fi may be
-# what the regdomain is blocking.
-DEBS="iw ethtool jq unzip openssh-server"
+# What the live session needs beyond the stock image. They are installed with dpkg alone, from the
+# key, so the session never runs apt and the two machines cannot end up with different versions.
+# Staged as the closure the LIVE IMAGE lacks, not what this host lacks; see the debs step. Against
+# 26.04.1 that is six debs: docker.io, containerd, runc, and openssh-server with the matching
+# openssh-client and openssh-sftp-server. iw, ethtool, jq and unzip are already in the image and
+# stay listed so a future ISO that drops one gets it staged rather than silently missing.
+# No libsmbios-bin: it does not exist in 26.04, and the thermal mode goes through
+# /sys/firmware/acpi/platform_profile, which needs no package.
+DEBS="docker.io openssh-server iw ethtool jq unzip"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -168,19 +175,26 @@ sync
 # Ubuntu's desktop ISO is GPT isohybrid, so after dd the trailing space is unallocated and a further
 # partition can be added without touching what the ISO wrote. sgdisk moves the backup GPT header to
 # the real end of the device first, which dd left pointing at the end of the ISO image.
-echo "== adding the data partition (labelled CIDATA)"
+echo "== adding the data partition (BENCHDATA, ext4) and the seed partition (CIDATA, vfat)"
+command -v mkfs.vfat >/dev/null 2>&1 || die "mkfs.vfat missing: apt install dosfstools"
 sgdisk --move-second-header "$DEV" >/dev/null 2>&1 || true
-sgdisk --new=0:0:+"$DATA_SIZE" --change-name=0:CIDATA "$DEV" >/dev/null ||
+sgdisk --new=0:0:+"$DATA_SIZE" --change-name=0:BENCHDATA "$DEV" >/dev/null ||
   die "sgdisk could not add a ${DATA_SIZE} partition"
+sgdisk --new=0:0:+16M --change-name=0:CIDATA "$DEV" >/dev/null ||
+  die "sgdisk could not add the 16M seed partition"
 partprobe "$DEV" 2>/dev/null || true
 sleep 2
-part=$(lsblk -lno NAME,PARTLABEL "$DEV" | awk '$2 == "CIDATA" {print "/dev/"$1; exit}')
-[ -n "$part" ] || die "the new partition did not appear; check lsblk $DEV"
-mkfs.ext4 -q -L CIDATA "$part" || die "mkfs failed on $part"
+part=$(lsblk -lno NAME,PARTLABEL "$DEV" | awk '$2 == "BENCHDATA" {print "/dev/"$1; exit}')
+seedpart=$(lsblk -lno NAME,PARTLABEL "$DEV" | awk '$2 == "CIDATA" {print "/dev/"$1; exit}')
+[ -n "$part" ] && [ -n "$seedpart" ] || die "the new partitions did not appear; check lsblk $DEV"
+mkfs.ext4 -q -L BENCHDATA "$part" || die "mkfs failed on $part"
+mkfs.vfat -n CIDATA "$seedpart" >/dev/null || die "mkfs.vfat failed on $seedpart"
 
 MNT=$(mktemp -d)
+SEED=$(mktemp -d)
 mount "$part" "$MNT" || die "could not mount $part"
-trap 'umount "$MNT" 2>/dev/null; rmdir "$MNT" 2>/dev/null' EXIT
+mount "$seedpart" "$SEED" || die "could not mount $seedpart"
+trap 'umount "$MNT" "$SEED" 2>/dev/null; rmdir "$MNT" "$SEED" 2>/dev/null' EXIT
 mkdir -p "$MNT"/{scripts,images,debs,results,docker}
 
 # ---------------------------------------------------------------- contents
@@ -197,11 +211,12 @@ cp "$REPO/benchmark-report/REPLICATION.md" "$MNT/"
 # short to type at a tty: `sudo /mnt/go`.
 install -m 755 "$REPO/benchmark-report/scripts/go" "$MNT/go"
 
-# The cloud-init seed, which is the reason the partition is labelled CIDATA. All three files go at
-# the volume root because that is where NoCloud looks for them. With these present the key boots
-# straight into `go` and nothing has to be typed; without them the one-line mount still works.
+# The cloud-init seed, alone on the vfat CIDATA partition (see the header for why it cannot share
+# the ext4 one). All three files go at that volume's root because that is where NoCloud looks for
+# them. With these present the key boots straight into `go` and nothing has to be typed; without
+# them the one-line mount still works.
 for f in user-data meta-data network-config; do
-  install -m 644 "$REPO/benchmark-report/scripts/cloud-init/$f" "$MNT/$f" || die "missing cloud-init/$f"
+  cp "$REPO/benchmark-report/scripts/cloud-init/$f" "$SEED/$f" || die "missing cloud-init/$f"
 done
 chmod +x "$MNT"/scripts/*.sh
 
@@ -378,59 +393,79 @@ else
   echo "   Start it and re-run, or the live session pulls ~800 MB over wi-fi."
 fi
 
-echo "== debs (offline fallback)"
-# `apt-get install --download-only` rather than `apt-get download`, because the latter resolves no
-# dependencies: it fetched openssh-server's .deb and none of the libraries it needs, which is an
-# offline fallback that cannot actually install anything. --download-only pulls the whole closure.
+echo "== debs (the live session installs these with dpkg only, never apt)"
+# The closure is resolved against the LIVE IMAGE's package set, not this host's. The previous
+# `apt-get install --download-only --reinstall` resolved against thor, so whatever thor already had
+# was never staged: openssh-server came without the openssh-client 3.8 it needs (the image has 3.5),
+# dpkg left it unpacked, and docker.io was not staged at all because thor runs docker-ce. Here apt is
+# pointed at a synthetic dpkg status built from the ISO's own manifest,
+# casper/minimal.standard.live.manifest.full, which is exactly what the booted session has
+# installed (checked against dpkg-query on the 9380, 2026-11-27: identical bar snaps).
 #
-# This only works because this host and the target image are the same release. Checked rather than
-# assumed -- debs from a different release would install and then break in ways that look like
-# benchmark noise.
+# Image versions that this host's apt lists no longer carry (superseded by updates) get the current
+# stanza with the image's version and their relation fields stripped: for an installed package only
+# its name and version take part in resolving the new ones, and the newer Depends would otherwise
+# pin libraries the image has at older versions and fail the whole resolution.
 #
-# Known limit: --download-only fetches what THIS host would need to install, so a dependency already
-# present here but absent from the live image is not staged. It is why openssh-server came with its
-# whole closure (nothing ssh-related is installed on thor) while jq's libraries did not. The offline
-# path stays a fallback for that reason; the ones that matter are iw, for the regulatory-domain
-# deadlock, and openssh-server, and both are complete.
-host_rel=$(. /etc/os-release 2>/dev/null && echo "${VERSION_CODENAME:-}")
-iso_rel=$(basename "$ISO" | grep -oE '[0-9]{2}\.[0-9]{2}' | head -1)
-if [ -z "$host_rel" ]; then
-  echo "   skipped: cannot read this host's release from /etc/os-release"
-elif ! grep -q "$iso_rel" /etc/os-release 2>/dev/null; then
-  echo "   SKIPPED: this host is '$host_rel' but the ISO is $iso_rel. Debs from a different release"
-  echo "            would install and then misbehave. The live session will use apt over wi-fi."
-else
-  mkdir -p "$MNT/debs/partial"
-  if apt-get install -y --download-only --reinstall \
-       -o Dir::Cache::archives="$MNT/debs" -o Debug::NoLocking=1 $DEBS >/dev/null 2>&1; then
-    rmdir "$MNT/debs/partial" 2>/dev/null
-    echo "   $(ls "$MNT"/debs/*.deb 2>/dev/null | wc -l) debs ($(du -sh "$MNT/debs" 2>/dev/null | cut -f1)), release $host_rel"
-  else
-    rmdir "$MNT/debs/partial" 2>/dev/null
-    echo "   FAILED. Re-run just this part, or the live session needs the network for:"
-    echo "            $DEBS"
-    echo "   That is survivable but note the deadlock: the regulatory-domain fix needs iw, iw needs"
-    echo "   apt, and apt needs the wi-fi the regdomain may be refusing."
-  fi
-fi
+# Still needs this host's apt lists to be the ISO's release, or the debs would be the wrong ones.
+# The ISO's release comes from its volume ID ("Ubuntu 26.04.1 LTS amd64"), not its file name: the
+# old check parsed the name, got nothing from a copy saved as ubuntu.iso, and then ran `grep -q ""`,
+# which matches anything -- so it passed without checking.
+host_rel=$(. /etc/os-release 2>/dev/null && echo "${VERSION_ID:-}")
+iso_rel=$(xorriso -indev "$ISO" -pvd_info 2>/dev/null | awk -F': ' '/^Volume Id/ {print $2}' |
+          grep -oE '[0-9]{2}\.[0-9]{2}' | head -1)
+[ -n "$iso_rel" ] && [ "$host_rel" = "$iso_rel" ] ||
+  die "this host is Ubuntu '$host_rel' but the ISO is $iso_rel: its apt lists would stage the wrong debs"
+W=$(mktemp -d)
+xorriso -osirrox on -indev "$ISO" -extract /casper/minimal.standard.live.manifest.full "$W/manifest" \
+  >/dev/null 2>&1 || die "could not read casper/minimal.standard.live.manifest.full from the ISO"
+awk -F'\t' '$1 !~ /^snap:/ {sub(/:amd64$/,"",$1); print $1"="$2}' "$W/manifest" | sort -u > "$W/want"
+# shellcheck disable=SC2046
+apt-cache show $(cat "$W/want") > "$W/known" 2>/dev/null
+awk '/^Package:/{p=$2} /^Version:/{print p"="$2}' "$W/known" | sort -u | comm -23 "$W/want" - |
+  while IFS== read -r p v; do
+    apt-cache show "$p" 2>/dev/null | awk -v v="$v" 'BEGIN{RS="";ORS="\n\n"} NR==1{
+      n=split($0,L,"\n"); o=""; skip=0
+      for(i=1;i<=n;i++){
+        if(L[i] ~ /^(Depends|Pre-Depends|Breaks|Conflicts|Recommends|Suggests|Enhances):/){skip=1; continue}
+        if(skip && L[i] ~ /^ /) continue
+        skip=0; if(L[i] ~ /^Version:/) L[i]="Version: " v; o=o L[i] "\n"}
+      sub(/\n$/,"",o); print o}'
+  done > "$W/superseded"
+awk 'BEGIN{RS="";ORS="\n\n"} {print $0 "\nStatus: install ok installed"}' \
+  "$W/known" "$W/superseded" > "$W/status"
+: > "$W/extended_states"
+n_img=$(wc -l < "$W/want"); n_st=$(grep -c '^Package:' "$W/status")
+[ "$n_st" -ge "$n_img" ] || die "synthetic status has $n_st packages for an image of $n_img"
+mkdir -p "$MNT/debs/partial"
+# shellcheck disable=SC2086
+apt-get install -y -q --download-only --no-install-recommends \
+    -o Dir::State::status="$W/status" -o Dir::State::extended_states="$W/extended_states" \
+    -o Dir::Cache::archives="$MNT/debs" -o Debug::NoLocking=1 $DEBS > "$W/apt.log" 2>&1 ||
+  { sed 's/^/   /' "$W/apt.log" | tail -20; die "could not stage the debs; the live session has no apt fallback"; }
+rmdir "$MNT/debs/partial" 2>/dev/null
+rm -rf "$W"
+echo "   $(ls "$MNT"/debs/*.deb | wc -l) debs ($(du -sh "$MNT/debs" | cut -f1)), resolved against the image's $n_img packages:"
+ls "$MNT"/debs/*.deb | sed 's|.*/|     |'
 
 sync
 cat <<EOF
 
 == done
-   Key: $DEV, data partition $part labelled CIDATA
+   Key: $DEV, data partition $part labelled BENCHDATA, seed partition $seedpart labelled CIDATA
 
    F12 at the Dell logo, pick the key, and leave it alone. The boot menu already defaults to
    "Benchmark (toram, no desktop)" on a 5-second timeout -- nothing to select, nothing to append.
    Leave Secure Boot ON; shim and grub are untouched and signed.
 
-   Then type nothing. The CIDATA label makes this key a cloud-init NoCloud seed, so cloud-init
-   mounts it, runs go, and logs to results/boot-<timestamp>.log on the key itself. go does the
-   bring-up and then the readiness gate.
+   Then type nothing. The vfat CIDATA partition makes this key a cloud-init NoCloud seed, so
+   cloud-init mounts BENCHDATA, runs go, and logs to results/boot-<timestamp>.log on the key
+   itself. go does the bring-up and then the readiness gate.
 
-   If no results/boot-*.log appears, cloud-init did not fire. The fallback is one line:
+   If no results/boot-*.log appears, cloud-init did not fire (cloud-init status --long names the
+   seed it used). The fallback is one line:
 
-       sudo mount LABEL=CIDATA /mnt && sudo /mnt/go
+       sudo mount LABEL=BENCHDATA /mnt && sudo /mnt/go
 
    Test the whole path on the 9380 first. It establishes nothing about the transports but it is
    where the key's own problems will surface, and the clock cap for that machine has to be derived

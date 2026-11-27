@@ -1,12 +1,14 @@
 #!/bin/bash
 # Bring a freshly booted live session up to a state where it can run the replication sweeps.
-# Run as root inside the live session, from the CIDATA partition:
+# Run as root inside the live session, from the BENCHDATA partition:
 #
-#   sudo /mnt/benchdata/scripts/usb-setup.sh
+#   sudo /mnt/scripts/usb-setup.sh        (or just: sudo /mnt/go)
 #
-# Order is deliberate. Wi-Fi first, because package installation, result shipping and remote access
-# all depend on it and a session that silently has no network wastes the whole boot. Then docker
-# pointed at persistent storage, then the images, then the host tuning, then the readiness gate.
+# Order is deliberate. Packages first, with dpkg alone from the key: nothing here needs the network
+# to install, and the session never runs apt, so both machines get the same versions. Then Wi-Fi,
+# because result shipping and remote access depend on it and a session that silently has no network
+# wastes the whole boot. Then sshd (already installed), docker pointed at persistent storage, the
+# images, the host tuning, and the readiness gate.
 #
 # Idempotent: safe to re-run after a failed step.
 
@@ -32,12 +34,32 @@ die()  { printf '  \033[31mFATAL\033[0m %s\n' "$1"; exit 1; }
 # ---------------------------------------------------------------- 0. the data partition
 step "data partition"
 if [ ! -d "$DATA" ] || ! mountpoint -q "$DATA"; then
-  dev=$(blkid -L CIDATA 2>/dev/null)
-  [ -n "$dev" ] || die "no partition labelled CIDATA found. usb-build.sh creates it."
+  dev=$(blkid -L BENCHDATA 2>/dev/null)
+  [ -n "$dev" ] || die "no partition labelled BENCHDATA found. usb-build.sh creates it."
   mkdir -p "$DATA"
   mount "$dev" "$DATA" || die "could not mount $dev at $DATA"
 fi
 ok "$DATA mounted from $(findmnt -no SOURCE "$DATA"), $(df -h --output=avail "$DATA" | tail -1 | tr -d ' ') free"
+
+# ---------------------------------------------------------------- 0b. packages, from the key only
+#
+# One dpkg transaction over every staged deb, so dependencies inside the set resolve against each
+# other. Installing openssh-server.deb on its own is what the first key did: it needs the
+# openssh-client 3.8 from the same set (the image has 3.5), so dpkg left it unpacked and sshd was
+# enabled half-installed (9380, 2026-11-27). usb-build.sh stages exactly the closure the live image
+# lacks, so there is no apt fallback: a missing package means the key was built wrong, and that is
+# reported, not papered over with whatever the archive serves today.
+step "packages (dpkg, from the key)"
+if ls "$DATA"/debs/*.deb >/dev/null 2>&1; then
+  if dpkg -i "$DATA"/debs/*.deb > /tmp/usb-setup-dpkg.log 2>&1; then
+    ok "$(ls "$DATA"/debs/*.deb | wc -l) debs installed"
+  else
+    bad "dpkg -i failed; last lines of /tmp/usb-setup-dpkg.log:"
+    tail -5 /tmp/usb-setup-dpkg.log | sed 's/^/       /'
+  fi
+else
+  bad "no debs in $DATA/debs; rebuild the key with usb-build.sh"
+fi
 
 # ---------------------------------------------------------------- 1. Wi-Fi
 #
@@ -164,14 +186,9 @@ fi
 # other machine moves all of that off the host being measured.
 step "ssh"
 if [ -f "$DATA/authorized_keys" ]; then
-  if ! command -v sshd >/dev/null 2>&1 && [ ! -x /usr/sbin/sshd ]; then
-    if ls "$DATA"/debs/openssh-server*.deb >/dev/null 2>&1; then
-      dpkg -i "$DATA"/debs/openssh-server*.deb >/dev/null 2>&1 || true
-    else
-      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server >/dev/null 2>&1 || true
-    fi
-  fi
-  if [ -x /usr/sbin/sshd ]; then
+  # Installed in step 0b. Checked as a configured package, not as a binary on disk: the half-installed
+  # state the first key produced had /usr/sbin/sshd present and openssh-server only unpacked.
+  if dpkg-query -W -f='${db:Status-Abbrev}' openssh-server 2>/dev/null | grep -q '^ii'; then
     luser=$(logname 2>/dev/null || echo ubuntu)
     lhome=$(getent passwd "$luser" | cut -d: -f6)
     [ -n "$lhome" ] || lhome=/root
@@ -179,14 +196,18 @@ if [ -f "$DATA/authorized_keys" ]; then
       install -d -m 700 "$lhome/.ssh"
     install -m 600 -o "$luser" -g "$luser" "$DATA/authorized_keys" "$lhome/.ssh/authorized_keys" 2>/dev/null ||
       install -m 600 "$DATA/authorized_keys" "$lhome/.ssh/authorized_keys"
-    systemctl enable --now ssh >/dev/null 2>&1 || /usr/sbin/sshd 2>/dev/null
-    if systemctl is-active ssh >/dev/null 2>&1 || pgrep -x sshd >/dev/null 2>&1; then
+    # 26.04 socket-activates sshd: ssh.socket listens and ssh.service reads "inactive" until the
+    # first connection, so ssh.service alone is not the thing to test.
+    systemctl enable --now ssh.socket >/dev/null 2>&1 || systemctl enable --now ssh >/dev/null 2>&1 ||
+      /usr/sbin/sshd 2>/dev/null
+    if systemctl is-active ssh.socket >/dev/null 2>&1 || systemctl is-active ssh >/dev/null 2>&1 ||
+       pgrep -x sshd >/dev/null 2>&1; then
       ok "sshd running, key installed for $luser -- ssh $luser@${ip4%%/*}"
     else
       bad "sshd did not start; you will have to drive this machine at its own keyboard"
     fi
   else
-    bad "openssh-server unavailable, no remote access"
+    bad "openssh-server not installed (step 0b), no remote access"
   fi
 else
   warn "no $DATA/authorized_keys, so no ssh. Pass one to usb-build.sh to drive this machine remotely"
@@ -240,29 +261,15 @@ fi
 
 # ---------------------------------------------------------------- 2. packages
 step "packages"
-# libsmbios-bin is deliberately absent: it does not exist in Ubuntu 26.04, and the thermal mode is
-# now set through /sys/firmware/acpi/platform_profile, which needs no package at all. Asking for it
-# here would have failed the package step on every boot of this image.
-need="iw ethtool jq unzip"
+# Installed in step 0b from the key; this only reports. libsmbios-bin is deliberately absent: it does
+# not exist in Ubuntu 26.04, and the thermal mode is set through /sys/firmware/acpi/platform_profile,
+# which needs no package at all.
+need="docker.io containerd runc openssh-server iw ethtool jq unzip"
 optional="linux-tools-common linux-tools-generic"
-missing=""
-for p in $need; do dpkg -s "$p" >/dev/null 2>&1 || missing="$missing $p"; done
-command -v docker >/dev/null 2>&1 || missing="$missing docker.io"
-if [ -n "$missing" ]; then
-  # Offline first: usb-build.sh stashes the debs so a session with no working link can still proceed
-  # with everything except result shipping.
-  if ls "$DATA"/debs/*.deb >/dev/null 2>&1; then
-    dpkg -i "$DATA"/debs/*.deb >/dev/null 2>&1 || true
-  fi
-  still=""
-  for p in $missing; do dpkg -s "$p" >/dev/null 2>&1 || still="$still $p"; done
-  if [ -n "$still" ]; then
-    apt-get update -qq 2>/dev/null
-    # shellcheck disable=SC2086
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $still >/dev/null 2>&1 || bad "apt could not install:$still"
-  fi
-fi
-for p in $need; do dpkg -s "$p" >/dev/null 2>&1 && ok "$p" || bad "$p MISSING"; done
+for p in $need; do
+  dpkg-query -W -f='${db:Status-Abbrev}' "$p" 2>/dev/null | grep -q '^ii' && ok "$p" ||
+    bad "$p MISSING or not configured; the key's debs are incomplete, rebuild it"
+done
 for p in $optional; do dpkg -s "$p" >/dev/null 2>&1 && ok "$p (optional)" || warn "$p absent; perf profiling unavailable, anchor cells unaffected"; done
 # The thermal lever, which has to exist or the two machines cannot be put in the same thermal mode
 # and the stock curve leaves the fans at 0 RPM until about 97 C. It is sysfs, not a package: see the
@@ -281,16 +288,27 @@ fi
 # On a RAM-resident root, docker's graph would otherwise live in tmpfs, where every image layer is
 # unevictable resident memory. On a 16 GB machine running a 2000-connection sweep that competes
 # directly with the workload.
+#
+# containerd-snapshotter is turned off. Docker 29 otherwise stores images through containerd, whose
+# snapshots live in /var/lib/containerd -- on the live session's overlay root, whatever data-root
+# says -- and overlayfs cannot stack on overlayfs: `docker load` succeeded and every `docker run`
+# failed with "mount source: overlay ... invalid argument" (9380, 2026-11-27). The classic overlay2
+# driver keeps the whole graph under data-root, which is ext4 on the key. Verified there with all
+# three images.
 step "docker"
 mkdir -p "$DATA/docker" "$DATA/results"
-if [ "$(docker info --format '{{.DockerRootDir}}' 2>/dev/null)" != "$DATA/docker" ]; then
+if [ "$(docker info --format '{{.DockerRootDir}} {{.Driver}}' 2>/dev/null)" != "$DATA/docker overlay2" ]; then
   mkdir -p /etc/docker
-  printf '{\n  "data-root": "%s"\n}\n' "$DATA/docker" > /etc/docker/daemon.json
+  printf '{\n  "data-root": "%s",\n  "features": { "containerd-snapshotter": false }\n}\n' "$DATA/docker" \
+    > /etc/docker/daemon.json
   systemctl restart docker 2>/dev/null || systemctl start docker 2>/dev/null
   sleep 3
 fi
 root=$(docker info --format '{{.DockerRootDir}}' 2>/dev/null)
+drv=$(docker info --format '{{.Driver}}' 2>/dev/null)
 [ "$root" = "$DATA/docker" ] && ok "docker root $root (persistent, survives reboot)" || bad "docker root is $root, wanted $DATA/docker"
+[ "$drv" = overlay2 ] && ok "storage driver overlay2 on the key" ||
+  bad "storage driver is '$drv', wanted overlay2: containers will not start on the live overlay root"
 
 step "images and jar"
 for t in "$DATA"/images/*.tar; do

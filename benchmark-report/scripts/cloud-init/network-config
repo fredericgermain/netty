@@ -1,4 +1,4 @@
-# NoCloud seed, read from the filesystem labelled CIDATA alongside user-data and meta-data.
+# NoCloud seed, read from the vfat partition labelled CIDATA alongside user-data and meta-data.
 #
 # This exists to stop cloud-init configuring the network, and it has to take this shape. The
 # documented `network: {config: disabled}` is SYSTEM config -- it belongs in

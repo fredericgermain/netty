@@ -1,4 +1,4 @@
-# NoCloud seed, read by cloud-init from the filesystem labelled CIDATA.
+# NoCloud seed, read by cloud-init from the key's vfat partition labelled CIDATA (seed only).
 #
 # instance-id is deliberately constant. runcmd is a per-instance module, which would normally mean
 # it runs once and never again -- but /var/lib/cloud lives in the RAM-resident root of a `toram`

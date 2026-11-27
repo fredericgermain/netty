@@ -141,8 +141,10 @@ Record the outcome per cell before looking at the next cell, so the criterion ca
 
 ## The key
 
-Built by `scripts/usb-build.sh`, which writes a stock Ubuntu live ISO to the device and adds a
-persistent `CIDATA` partition beside it.
+Built by `scripts/usb-build.sh`, which writes a stock Ubuntu live ISO to the device and adds two
+partitions beside it: **`BENCHDATA`**, ext4, the persistent data and results volume, and
+**`CIDATA`**, 16 MiB vfat, which holds nothing but the cloud-init seed. Why they cannot be one
+partition is under "Why this works" below.
 
 The image is **`ubuntu-26.04.1-desktop-amd64.iso`**, 6,482,409,472 bytes, sha256
 `601e30fbf5d97759367c632e2c33630665039b7e2158fd068403da3ccf1bda1f`, checked against
@@ -185,6 +187,14 @@ usb-storage.quirks=090c:2320:u
 the runtime form lives in `/sys/module/usb_storage/parameters/quirks` and is lost on every boot, so
 a rebuild after a reboot silently binds `uas` again and fails exactly as before.
 
+**The key carries the quirk too**, on its own kernel command line (entry 0 of the patched
+`grub.cfg`), because the machine it boots on has no ansible. The first boot on the 9380 bound `uas`
+and logged the same signature within the session -- `uas_eh_abort_handler` on four `CMD OUT` tags,
+then `uas_eh_device_reset_handler start` ... `success` (2026-11-27). That one recovered, but it is
+the same fault, and with `toram` the session would keep running after a drive that did not recover,
+with no `BENCHDATA` to write results to. The ansible role covers the build host; the boot menu
+covers every machine the key is plugged into.
+
 Two things that cost a build each, if `usb-build.sh` is ever run by hand:
 
 - **Stage the ISO locally first.** `/mnt/crypt8T` is an NFS mount that reads at 16 MB/s, which
@@ -196,13 +206,13 @@ Two things that cost a build each, if `usb-build.sh` is ever run by hand:
 
 What has to fit beside it, measured rather than estimated:
 
-| on `CIDATA` | size |
+| on `BENCHDATA` | size |
 |---|---|
 | `eclipse-temurin:21-jdk` | 219 MB |
 | `eclipse-temurin:21-jdk-alpine` | 176 MB |
 | `iouring-control:latest` (cell C's client) | 305 MB |
 | `loadtest.jar` | 22 MB |
-| debs (offline fallback) | 2.3 MB |
+| debs: `docker.io`, `containerd`, `runc`, `openssh-server`/`-client`/`-sftp-server` | 72 MB |
 | docker graph, once the tars are loaded | roughly 3x the tars |
 
 So about 700 MB of image tars and 728 MB on the partition as built, against a graph that unpacks to
@@ -213,14 +223,14 @@ GB of the SSD and spent minutes writing inode tables for a payload under a gigab
 
 Nothing is remastered: a rebuilt squashfs is a second thing that can silently differ between two
 boots, and the whole value of one key on two machines is that the image is byte-identical.
-Everything variable lives on `CIDATA`, where it can be inspected.
+Everything variable lives on `BENCHDATA`, where it can be inspected.
 
 The kernel arguments are **already in the key's boot menu**: `usb-build.sh` patches the ISO's own
-`grub.cfg` so entry 0, the default, carries `toram systemd.unit=multi-user.target`. `toram` makes the
+`grub.cfg` so entry 0, the default, carries `toram systemd.unit=multi-user.target` and the UAS quirk above. `toram` makes the
 session RAM-resident so the key is not being read from during a measured cell; `multi-user.target`
 stops GNOME ever starting, which matters more than it sounds on a 16 GB machine -- a desktop session
 is resident memory, background services and periodic wakeups on the cores under test, and none of it
-is doing anything for a benchmark. `CIDATA` is then the only thing that persists, which is
+is doing anything for a benchmark. `BENCHDATA` is then the only thing that persists, which is
 deliberate: it holds the raw output, the docker graph and the jar.
 
 ### How to boot it without breaking the machine
@@ -243,7 +253,7 @@ already booted this exact 9380. None of it is optional on a machine that dual-bo
   graphics)" entries are still there as an escape hatch.
 - **The internal disk is never mounted, never written, never touched.** Booted to
   `multi-user.target` nothing auto-mounts it, and every path this protocol writes to is either RAM
-  or `CIDATA`. Check once per machine with `findmnt | grep nvme` returning nothing.
+  or `BENCHDATA`. Check once per machine with `findmnt | grep nvme` returning nothing.
 
 ### How grub.cfg can be patched at all
 
@@ -255,7 +265,7 @@ device byte 0 -- and writes a same-size-or-smaller replacement in place, padded 
 grub ignores. The directory record keeps the original length, so nothing is truncated. It refuses if
 the extent cannot be parsed, if the bytes differ, or if the replacement does not fit.
 
-The original is kept at `CIDATA/grub.cfg.orig` and the replacement at `CIDATA/grub.cfg.patched`, so
+The original is kept at `BENCHDATA/grub.cfg.orig` and the replacement at `BENCHDATA/grub.cfg.patched`, so
 the key records what was done to it. The only casualty is the ISO's `md5sum.txt`, which no longer
 matches -- it is read by the "Check disc for defects" entry, which the replacement does not include.
 
@@ -287,14 +297,17 @@ against comparing across a settings change nobody remembers making. thor's basel
 
 In the session: **type nothing**.
 
-The data partition is labelled `CIDATA`, which makes the key a cloud-init **NoCloud** seed as well as
-the results volume. cloud-init finds it, runs `go`, and logs to `results/boot-<timestamp>.log` on the
-key. `go` runs `usb-setup.sh` and then the readiness gate, and records what is still missing.
+The small vfat partition labelled `CIDATA` makes the key a cloud-init **NoCloud** seed. cloud-init
+reads the seed from it, and the seed's `runcmd` mounts `BENCHDATA`, runs `go`, and logs to
+`results/boot-<timestamp>.log` on the key. `go` runs `usb-setup.sh` and then the readiness gate, and
+records what is still missing.
 
-If no `results/boot-*.log` appears, cloud-init did not fire and the fallback is one line:
+If no `results/boot-*.log` appears, cloud-init did not use the key's seed. `cloud-init status
+--long` says which one it used on its `detail:` line: it must name the key's vfat partition, not
+only `seed=/var/lib/cloud/seed/nocloud`. The fallback is one line:
 
 ```
-sudo mount LABEL=CIDATA /mnt && sudo /mnt/go
+sudo mount LABEL=BENCHDATA /mnt && sudo /mnt/go
 ```
 
 `usb-setup.sh` is self-locating, so the mount point is not fixed; `/mnt` only because it exists
@@ -303,13 +316,16 @@ everywhere.
 ### Why this works, checked against this exact ISO
 
 Worth recording, because every one of these could have gone the other way and the next session
-should not have to re-derive them:
+should not have to re-derive them. One of them did: the first version of this table was checked
+against the ISO's files rather than on a booted machine, and its "how NoCloud is detected" row was
+wrong in a way only a boot could show.
 
 | check | result |
 |---|---|
 | cloud-init present | yes -- 121 paths in `minimal.squashfs`, `/etc/cloud/cloud.cfg` in the live layer |
-| `datasource_list` | `NoCloud` is **first** |
-| how NoCloud is detected | `ds-identify`'s `dscheck_NoCloud` matches filesystem label `cidata CIDATA` through `has_fs_with_label`, with **no filesystem-type restriction** -- so an ext4 volume qualifies, and the partition did not have to be reformatted or split |
+| `datasource_list` | `NoCloud` is **first** (`/etc/cloud/cloud.cfg.d/90_dpkg.cfg`) |
+| how NoCloud is detected | **Two checks that disagree.** `ds-identify`'s `dscheck_NoCloud` matches label `cidata CIDATA` through `has_fs_with_label` with no filesystem-type filter, and decides whether cloud-init runs at all. The datasource that then reads the seed, `DataSourceNoCloud._get_devices`, only takes `TYPE=vfat` or `TYPE=iso9660`. The first key put the seed on its ext4 data partition: ds-identify said found, the datasource skipped it, and cloud-init ended `done` with empty user-data and no `runcmd` (9380, 2026-11-27). Hence the separate vfat `CIDATA` |
+| an empty seed in the image | the ISO ships `/var/lib/cloud/seed/nocloud/{user-data,meta-data}`, both 0 bytes. NoCloud reads that directory first and accepts it, which is why the failure above was a quiet "done" rather than an error. The device seed is merged over it, so it does not get in the way once the device is readable: checked on the 9380 with a vfat seed beside the old ext4 one, `Using data from /dev/loop18` and `seed=/var/lib/cloud/seed/nocloud,/dev/loop18` |
 | unit wiring | `cloud-init-generator` links `cloud-init.target` into **`multi-user.target.wants`**. So `systemd.unit=multi-user.target` is what makes this run, not what prevents it |
 | suppressed? | `/etc/cloud/cloud-init.disabled` is absent from both squashfs layers |
 | does `runcmd` stall? | No. `cloud-final.service` carries `Wants=network-online.target`, but `NetworkManager-wait-online` is **not enabled** in this image, so nothing blocks waiting for the wi-fi that `usb-setup.sh` has not configured yet |
@@ -323,8 +339,8 @@ Three details in the seed that are not obvious:
   carries a valid config that describes **nothing** -- `version: 2`, `renderer: NetworkManager`, no
   interfaces -- so cloud-init uses it in place of its DHCP fallback, writes no netplan, and leaves
   NetworkManager in charge for `usb-setup.sh` to drive.
-- **`runcmd` checks for an existing mount first.** cloud-init mounts `CIDATA` itself to read the
-  seed, so a bare `mount LABEL=CIDATA /mnt` can fail with "already mounted".
+- **`runcmd` checks for an existing mount first.** `BENCHDATA` may already be mounted (a desktop
+  session automounts it), so a bare `mount LABEL=BENCHDATA /mnt` can fail with "already mounted".
 - **The boot log goes to the key.** `runcmd` output otherwise lands in
   `/var/log/cloud-init-output.log`, in RAM, and dies with the session -- the exact failure §7.3 of
   `ENVIRONMENT.md` is about. It is written before any cell, so it cannot appear in a cell's
@@ -335,8 +351,32 @@ unattended installation, and this key boots a machine with Windows on its intern
 `multi-user.target` the desktop installer is a GUI snap that never starts. The F12 one-time boot and
 Secure-Boot-on rules above remain the actual protection, not this.
 
-`usb-setup.sh` does Wi-Fi first, on purpose --
-package installation, result shipping and reaching the machine at all depend on it, and a session
+### Packages come from the key, with dpkg only
+
+`usb-setup.sh` installs every deb on the key in **one `dpkg -i` transaction, before Wi-Fi**, and the
+live session never runs apt. Then both machines run the same versions, and nothing depends on what
+the archive serves on the day.
+
+That only works because `usb-build.sh` stages the closure the **live image** lacks, resolved by
+pointing apt at a synthetic dpkg status built from the ISO's
+`casper/minimal.standard.live.manifest.full`. That manifest matched `dpkg-query` on the booted 9380
+exactly, bar snaps. Against 26.04.1 the closure is six debs: `docker.io`, `containerd`, `runc`,
+`openssh-server`, and the `openssh-client` and `openssh-sftp-server` versions it pins. The previous
+staging resolved against thor instead, which went wrong in both directions. thor runs `docker-ce`, so
+`docker.io` was never staged and the session fell back to apt. thor has no ssh packages installed, so
+`openssh-server` was staged, but installed **on its own**: it needs `openssh-client` 3.8 and the image
+has 3.5, so dpkg left it `unpacked` and sshd was enabled half-installed.
+
+Docker also needs `"features": {"containerd-snapshotter": false}` beside `data-root`. Docker 29
+otherwise stores images through containerd, whose snapshots sit in `/var/lib/containerd` on the live
+overlay root, and overlayfs cannot stack on overlayfs: on the 9380, `docker load` worked and every
+`docker run` failed with `mount source: "overlay" ... invalid argument`. With the classic `overlay2`
+driver the whole graph is under `data-root` on ext4, and all three images ran there.
+
+sshd is socket-activated on 26.04: `ssh.socket` listens and `ssh.service` reads `inactive` until the
+first connection, so the check is on the socket.
+
+Then Wi-Fi, on purpose -- result shipping and reaching the machine at all depend on it, and a session
 that quietly has no network wastes the boot.
 
 ## Wi-Fi is both a prerequisite and a contaminant
@@ -397,6 +437,6 @@ Known prerequisites, each of which has already bitten this work once:
   `SO_BACKLOG` the sweeps request, which truncates the accept queue silently.
 - **`RESULTS_DIR` on persistent storage.** Nothing in a RAM-resident session survives a reboot, and
   section 7.3 of `ENVIRONMENT.md` exists because numbers have already reached documents here without
-  their raw record. `usb-setup.sh` points it at `CIDATA/results`, on the key itself.
+  their raw record. `usb-setup.sh` points it at `BENCHDATA/results`, on the key itself.
 - **A cell whose `wifiDelta` is far above the others is suspect**, and should be re-run rather than
   averaged in with a footnote.
