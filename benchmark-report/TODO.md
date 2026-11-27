@@ -6,20 +6,11 @@ file is only the list of things not yet done.
 
 ## Blocked on the other machine
 
-- **Rebuild the key, then boot the 9380 from it and let it bring itself up.** Since 2026-11-19. The
-  first boot (2026-11-27) reached a shell but nothing ran by itself: the seed sat on ext4, which
-  cloud-init's datasource skips, and it also showed a UAS reset, sshd half-installed, docker.io
-  pulled from apt, and `docker run` failing on the overlay root. All four are fixed in the scripts
-  and each fix was tried on the 9380 itself, but the key on the desk predates them. Plug it into
-  thor (whose runtime quirk is still set, see below) and run `usb-build.sh` again. Then F12, pick
-  it, wait. Success is a `results/boot-*.log` on the key, `cloud-init status --long` naming the vfat
-  partition as its seed, and a readiness gate red only on the clock cap. Delete this line once that
-  log exists. (`REPLICATION.md`, "The key")
 - **Derive the 9380's clock cap** with the rig repo's `sweeps/coresweep3.sh` and add it to the table
   in `scripts/bench-usb.sh`, which refuses that machine until it is there. Since 2026-11-18. Delete
   when the table has a measured figure for `XPS 13 9380`.
 - **Run the four anchor cells on the 9380, then thor, from the same key.** Since 2026-11-18. Blocked
-  on the two above. Delete when both machines have a full set and the three-way outcome table in
+  on the one above. Delete when both machines have a full set and the three-way outcome table in
   `REPLICATION.md` is filled in.
 
 ## Blocked on thor's configuration

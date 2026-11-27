@@ -189,13 +189,18 @@ if [ -f "$DATA/authorized_keys" ]; then
   # Installed in step 0b. Checked as a configured package, not as a binary on disk: the half-installed
   # state the first key produced had /usr/sbin/sshd present and openssh-server only unpacked.
   if dpkg-query -W -f='${db:Status-Abbrev}' openssh-server 2>/dev/null | grep -q '^ii'; then
-    luser=$(logname 2>/dev/null || echo ubuntu)
+    # The live session's user is uid 1000 (casper creates `ubuntu`). Not `logname`: on 26.04 it is
+    # uutils coreutils 0.8.0, which with no login session -- cloud-init's runcmd -- prints "no login
+    # name" and exits 0, so `logname || echo ubuntu` yielded an empty user, the home lookup fell back
+    # to /root, and the key went to root while ssh ubuntu@ was refused (9380, 2026-11-27). No silent
+    # fallback to root now: a key in the wrong home is a machine nobody can reach.
+    luser=$(getent passwd 1000 | cut -d: -f1)
+    luser=${luser:-ubuntu}
     lhome=$(getent passwd "$luser" | cut -d: -f6)
-    [ -n "$lhome" ] || lhome=/root
-    install -d -m 700 -o "$luser" -g "$luser" "$lhome/.ssh" 2>/dev/null ||
-      install -d -m 700 "$lhome/.ssh"
-    install -m 600 -o "$luser" -g "$luser" "$DATA/authorized_keys" "$lhome/.ssh/authorized_keys" 2>/dev/null ||
-      install -m 600 "$DATA/authorized_keys" "$lhome/.ssh/authorized_keys"
+    [ -n "$lhome" ] && [ -d "$lhome" ] || die "no home directory for $luser; cannot install the ssh key"
+    install -d -m 700 -o "$luser" -g "$luser" "$lhome/.ssh" &&
+      install -m 600 -o "$luser" -g "$luser" "$DATA/authorized_keys" "$lhome/.ssh/authorized_keys" ||
+      die "could not install the ssh key for $luser in $lhome/.ssh"
     # 26.04 socket-activates sshd: ssh.socket listens and ssh.service reads "inactive" until the
     # first connection, so ssh.service alone is not the thing to test.
     systemctl enable --now ssh.socket >/dev/null 2>&1 || systemctl enable --now ssh >/dev/null 2>&1 ||

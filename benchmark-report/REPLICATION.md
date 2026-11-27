@@ -276,9 +276,9 @@ Recorded by `scripts/hwinfo.sh`, which runs before any cell and writes to `resul
 | | memory | configured |
 |---|---|---|
 | thor, XPS 15 9500 | 2 x 32 GB Micron `16ATF4G64HZ-3G2F1`, **rank 2** | 3200 MT/s part running at **2933** |
-| 9380 | 16 GB | to be recorded on its first boot |
+| 9380, XPS 13 9380 | 2 x 8 GB SK Hynix `H9CCNNNCLGALAR-NVD`, soldered, **rank 2** | **2133** MT/s, as rated; BIOS 1.14.0, `BIOSHASH c7a15ebfea6a` (122 settings), recorded 2026-11-27 |
 
-64 GB against 16 GB, and the rank and configured speed are not yet known for the 9380. This does
+64 GB at 2933 MT/s against 16 GB at 2133, both rank 2. This does
 **not** invalidate the comparison -- the anchor cells are CPU- and syscall-bound, not
 capacity-bound -- but it does mean "only the hardware differs" has to be read as "the hardware
 differs in known, recorded ways". The `HWSUM` and `BIOSHASH` lines in each machine's `hwinfo` record
