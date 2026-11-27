@@ -13,6 +13,7 @@ netty material. Read `RUNBOOK.md` for how a sweep runs end to end, `FINDINGS.md`
 | `ENVIRONMENT.md` | why each methodology rule exists, with the failure that produced it | when a rule in the runbook needs justifying, or to design something new |
 | `TESTS.md` | one row per test, pointing at `tests/` and the raw data | to find what backs a claim |
 | `REPLICATION.md` | the two-machine protocol and its pass/fail criteria | before any run on the second machine |
+| `TODO.md` | what is open, with the next action and when the line can be deleted | before picking up work, and when something becomes blocked or done |
 | `quic/lib.sh` | the shared harness: port scan, quiet gates, container lifecycle, per-cell frequency, throttle, wi-fi and usb-write deltas | sourced by every sweep; extend here rather than reimplementing |
 | `scripts/topology.sh` | derives cpusets from `thread_siblings_list` | never hardcode a cpuset; source this |
 | `scripts/calibrate.sh` | the fixed compute and network anchors | before and after every machine's set |

@@ -350,6 +350,12 @@ boot, firmware that loaded and then crashed, and a world regulatory domain (`00`
 mode 600 so the PSK never reaches the process table. The script waits for an actual IPv4 lease rather
 than trusting "connected", and stops if there is none.
 
+The source of that file on thor is **`~/wifi-bench.conf`, mode 600**, deliberately outside every
+repo because it holds the real PSK: never commit it, and copy it nowhere but the key (`wifi.conf` is
+in `.gitignore` for the same reason). `COUNTRY=GB` in it is load-bearing rather than cosmetic -- the
+AP is on 5180 MHz, channel 36, UNII-1, which is exactly what a `00` regdomain makes passive-scan
+only, and the 9380's QCA6174 is the card most likely to refuse it.
+
 **As a contaminant**: these cells run on loopback, so the card is not in the data path -- but it is
 in the machine, and its firmware wakes periodically to look for roaming candidates. With four
 physical cores and both sides of the comparison pinned, there is no spare core for those interrupts
