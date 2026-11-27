@@ -43,9 +43,6 @@ file is only the list of things not yet done.
 
 ## Repository hygiene
 
-- **Push `thermal-report`.** Since 2026-11-26 the `fg` remote's stored HTTPS credential returns 403,
-  so commits sit local. Either `git push fg thermal-report` from fred's own shell or switch the
-  remote to ssh. Delete when `git status -sb` shows no "ahead".
 - **`microbench-ssl-jar-resources`**: local-only, 2 ahead of `origin/4.2`, no `fg` upstream. Push or
   drop. Since 2026-11-14.
 - **`netty-tcnative` has uncommitted work from another session**: `pr997-comment.md` and a 7-file
