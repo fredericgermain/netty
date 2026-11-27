@@ -6,11 +6,10 @@ file is only the list of things not yet done.
 
 ## Blocked on the other machine
 
-- **Derive the 9380's clock cap** with the rig repo's `sweeps/coresweep3.sh` and add it to the table
-  in `scripts/bench-usb.sh`, which refuses that machine until it is there. Since 2026-11-18. Delete
-  when the table has a measured figure for `XPS 13 9380`.
-- **Run the four anchor cells on the 9380, then thor, from the same key.** Since 2026-11-18. Blocked
-  on the one above. Delete when both machines have a full set and the three-way outcome table in
+- **Run the four anchor cells on the 9380, then thor, from the same key.** Since 2026-11-18.
+  Unblocked 2026-11-27: the key boots the 9380 with nothing typed and its gate reads `READY` at the
+  measured 50% cap. Next: `calibrate.sh` on the 9380, then the cells, then the same on thor booted
+  from the key. Delete when both machines have a full set and the three-way outcome table in
   `REPLICATION.md` is filled in.
 
 ## Blocked on thor's configuration

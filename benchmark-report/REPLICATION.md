@@ -80,13 +80,36 @@ then put that one file on the key and never rebuild it between machines. `calibr
 `Implementation-Version` out of the jar manifest into every anchor row, so a jar that was swapped
 mid-exercise is visible afterwards rather than merely regrettable.
 
-### Deriving the 9380 clock cap, before any cell on it counts
+### The 9380 clock cap: 50%, measured
 
-`bench-usb.sh` refuses on that machine until a figure exists, and the figure has to be measured, not
-guessed. Run `sweeps/coresweep3.sh` from the `dell-xps-9500-bench-rig` repo, take the highest
-percentage whose throttle delta is zero on every core at 8 threads, and add it to the table in
-`bench-usb.sh` with the date. Expect well below thor 62%: that figure is a 45 W H-series part in a
-15-inch chassis with two fans, and this is a 15 W U-series part in a 13-inch chassis with one.
+`bench-usb.sh` refuses a machine until it has a measured figure. The 9380's is **50%, 2300 MHz**,
+measured 2026-11-27 with `scripts/capsweep.sh` from the key, on mains power. The raw output is in
+`logs/capsweep-XPS-13-9380-20261127T185820Z.log`. All 8 logical CPUs were loaded, each level was
+started at <= 50 C and held for 120 s, and the first 10 s were excluded:
+
+| cap | target MHz | mean / min MHz | peak C | package W | throttle events | verdict |
+|---|---|---|---|---|---|---|
+| 70% | 3220 | 2895 / 2099 | 100 | 27.7 | 94,782 | throttled |
+| 65% | 2990 | 2652 / 2099 | 100 | 23.3 | 24,442 | throttled |
+| 60% | 2760 | 2610 / 2099 | 95 | 21.7 | 0 | **power-limited** |
+| 55% | 2530 | 2566 / 2099 | 90 | 20.5 | 0 | **power-limited** |
+| **50%** | **2300** | **2299 / 2299** | 81 | 16.2 | 0 | **clean** |
+| 45% | 2070 | 2099 / 2099 | 76 | 13.7 | 0 | clean (confirms) |
+
+The 60% and 55% rows are why this needed its own script rather than the rig repo's
+`sweeps/coresweep3.sh`. Their throttle counters never moved, so the rule thor's 62% was chosen by
+(zero throttle events) would have accepted 60%. But the delivered clock repeatedly fell to the
+same 2.1 GHz floor: Dell's firmware enforces the 15 W part's power limit outside the RAPL limits
+the OS sees (PL1 reads 200 W, PL2 51 W), and a power-limit drop increments no throttle counter.
+`capsweep.sh` therefore also requires the delivered clock to stay within 3% of the request for the
+whole window. `coresweep3.sh` could not have run here anyway: it reads temperatures through
+`sensors` and the thermal mode through `smbios-thermal-ctl`, neither of which is on the live
+image, and its exit trap writes thor's 62% back.
+
+So the two machines run at **2.8 GHz (thor) and 2.3 GHz (9380)**. That is expected, and it is not a
+confound: each machine runs at the highest clock it can hold still, and the comparison is about
+which transport wins on each machine, not about absolute numbers across them. With the cap in place,
+`bench-usb.sh check` on the 9380 reports `READY`.
 
 ## The anchor cells
 
@@ -421,8 +444,11 @@ a property of a 45 W part in a 15-inch chassis and means nothing on a 15 W part 
 
 Known prerequisites, each of which has already bitten this work once:
 
-- **Derive the 9380's clock cap** with `sweeps/coresweep3.sh` from the `dell-xps-9500-bench-rig`
-  repo, then add it to the table in `bench-usb.sh`. Expect it to be well below 62%.
+- **~~Derive the 9380's clock cap.~~ Done 2026-11-27: 50%**, with `scripts/capsweep.sh`. See "The
+  9380 clock cap" above for why the rig repo's `coresweep3.sh` was not the tool.
+- **Pass environment to `sudo` explicitly.** 26.04's `sudo` is `sudo-rs` 0.2.13, and
+  `sudo -E bench-usb.sh` dropped `RESULTS_DIR`, so the gate reported it unset. Write
+  `sudo RESULTS_DIR=/mnt/results JAR=/mnt/loadtest.jar /mnt/scripts/bench-usb.sh check`.
 - **~~Install `libsmbios-bin` into the USB image.~~ Done differently, 2026-11-19: the package does
   not exist in Ubuntu 26.04 at all, so this was never going to work.** The thermal mode now goes
   through `/sys/firmware/acpi/platform_profile`, which is in-kernel and needs no package, so it

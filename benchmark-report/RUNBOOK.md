@@ -64,9 +64,11 @@ mode. `performance` plus an equal min and max is what actually pins the clock.
 **65,767-101,292 req/s, a 54% spread**, while the recorded per-side frequency moved only
 2528-2752 MHz. `min_perf_pct` is set equal to `max_perf_pct` deliberately.
 
-**The clock cap is per machine and must be measured.** 62 is the XPS 15 9500's figure. The table in
-`scripts/bench-usb.sh` is keyed on `/sys/class/dmi/id/product_name`, and a machine absent from it is
-refused. Derive a new one with the rig repo's `sweeps/coresweep3.sh`.
+**The clock cap is per machine and must be measured.** 62 is the XPS 15 9500's figure, 50 the
+XPS 13 9380's. The table in `scripts/bench-usb.sh` is keyed on `/sys/class/dmi/id/product_name`, and
+a machine absent from it is refused. Derive a new one with `scripts/capsweep.sh` (sudo, on mains):
+zero throttle events is not enough on a power-limited part, so it also requires the delivered clock
+to hold within 3% of the request (`REPLICATION.md`, "The 9380 clock cap").
 
 **Thermal mode is the only fan lever this hardware exposes**, and it is sysfs, not a package:
 `libsmbios-bin` does not exist in Ubuntu 26.04, so `smbios-thermal-ctl` is gone. Writing

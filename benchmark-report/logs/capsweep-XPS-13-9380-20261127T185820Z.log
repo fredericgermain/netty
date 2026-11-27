@@ -1,0 +1,24 @@
+machine   : XPS 13 9380,  Intel(R) Core(TM) i7-8565U CPU @ 1.80GHz
+cpus      : 0 1 2 3 4 5 6 7 (8 logical, all loaded at every level)
+max clock : 4600 MHz; perf_pct is a fraction of this
+profile   : performance  governor: performance
+rapl PL1  : 200 W  PL2: 51 W
+window    : 120s per level, first 10s excluded; cool start <= 50 C; clock tolerance 3%
+
+pct   targMHz startC peakC  meanMHz   minMHz    pkgW      thrD   clock     verdict
+/mnt/scripts/capsweep.sh: line 125:  7345 Killed                     taskset -c "$c" sh -c 'while :; do :; done' "$MARK"
+70    3220    50     100    2895      2099      27.7      94782  MOVED     THROTTLED
+/mnt/scripts/capsweep.sh: line 125:  7599 Killed                     taskset -c "$c" sh -c 'while :; do :; done' "$MARK"
+65    2990    50     100    2652      2099      23.3      24442  MOVED     THROTTLED
+/mnt/scripts/capsweep.sh: line 125:  8182 Killed                     taskset -c "$c" sh -c 'while :; do :; done' "$MARK"
+60    2760    50     95     2610      2099      21.7      0      MOVED     POWER-LIMITED
+/mnt/scripts/capsweep.sh: line 125:  8442 Killed                     taskset -c "$c" sh -c 'while :; do :; done' "$MARK"
+55    2530    50     90     2566      2099      20.5      0      MOVED     POWER-LIMITED
+/mnt/scripts/capsweep.sh: line 125:  8699 Killed                     taskset -c "$c" sh -c 'while :; do :; done' "$MARK"
+50    2300    50     81     2299      2299      16.2      0      held      clean
+/mnt/scripts/capsweep.sh: line 125:  8970 Killed                     taskset -c "$c" sh -c 'while :; do :; done' "$MARK"
+45    2070    50     76     2099      2099      13.7      0      held      clean
+
+CAP 50   (clean at 50 and at the next level down; add to scripts/bench-usb.sh)
+== restored: min=8 max=100 governor=powersave profile=balanced burners=0
+0

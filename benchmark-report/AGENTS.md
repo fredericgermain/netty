@@ -18,6 +18,7 @@ netty material. Read `RUNBOOK.md` for how a sweep runs end to end, `FINDINGS.md`
 | `scripts/topology.sh` | derives cpusets from `thread_siblings_list` | never hardcode a cpuset; source this |
 | `scripts/calibrate.sh` | the fixed compute and network anchors | before and after every machine's set |
 | `scripts/bench-usb.sh` | readiness gate for a live session, per-machine clock caps | `check` before measuring, on any host |
+| `scripts/capsweep.sh` | derives a machine's clock cap: highest min=max perf_pct with zero throttle events AND the delivered clock held | once per new machine, sudo, on mains; put its `CAP` into `bench-usb.sh` |
 | `scripts/hwinfo.sh` | the parts and the BIOS state a run was taken on, with a `BIOSHASH` and a one-line `HWSUM` label | once per machine before any cell; carried over from the 9380 standby kit |
 | `scripts/usb-build.sh` | writes the replication USB key | destructive; needs `--yes` and a removable device |
 | `scripts/go` | the whole live-session bring-up in one word | cloud-init runs it automatically every boot; by hand it is `sudo mount LABEL=BENCHDATA /mnt && sudo /mnt/go`. It sits at the key's root, not in `scripts/`, because the point is to be short to type |

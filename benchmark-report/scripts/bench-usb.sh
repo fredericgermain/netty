@@ -49,11 +49,14 @@ set_thermal() {
 # part in a 13-inch shell would produce a number that looks careful and is not. An unknown machine
 # therefore stops the script rather than inheriting someone else's figure.
 #
-# To add a machine: run the rig repo's sweeps/coresweep3.sh on it, find the highest percentage with
-# a zero throttle delta across all cores, and put it here with the date it was measured.
+# To add a machine: run scripts/capsweep.sh on it (sudo, on mains power) and put its `CAP` figure
+# here with the date and the log. The rule is the one that chose thor's 62%: every logical CPU busy,
+# zero throttle events -- plus the delivered clock held within 3% of the request, because a 15 W part
+# is power-limited before it is thermally limited, and that moves the clock without moving any
+# throttle counter. On the 9380, 60% and 55% had zero throttle events and still fell to 2.1 GHz.
 case "$MODEL" in
   "XPS 15 9500")  PERF_PCT=62  ; PCT_SRC="measured 2026-08-27, dell-xps-9500-bench-rig" ;;
-  "XPS 13 9380")  PERF_PCT=""  ; PCT_SRC="NOT YET MEASURED -- run coresweep3.sh first" ;;
+  "XPS 13 9380")  PERF_PCT=50  ; PCT_SRC="measured 2026-11-27, logs/capsweep-XPS-13-9380-20261127T185820Z.log" ;;
   *)              PERF_PCT=""  ; PCT_SRC="unknown machine" ;;
 esac
 

@@ -199,7 +199,7 @@ mkdir -p "$MNT"/{scripts,images,debs,results,docker}
 
 # ---------------------------------------------------------------- contents
 echo "== scripts"
-for f in topology.sh calibrate.sh bench-usb.sh usb-setup.sh hwinfo.sh wifi.conf.example; do
+for f in topology.sh calibrate.sh bench-usb.sh capsweep.sh usb-setup.sh hwinfo.sh wifi.conf.example; do
   cp "$REPO/benchmark-report/scripts/$f" "$MNT/scripts/" || die "missing scripts/$f"
 done
 # lib.sh is sourced by the sweeps and by calibrate.sh, and it expects ../scripts/topology.sh
