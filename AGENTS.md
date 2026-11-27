@@ -55,4 +55,5 @@ Do not reimplement CI checks by hand. Run the right build command instead. Envir
 
 ## This fork: benchmark work
 
-- `benchmark-report/` holds measurement work that is not upstream netty (Alpine/musl, TLS, io_uring, QUIC). See `benchmark-report/AGENTS.md` for its layout, its harness scripts and the rules a run has to follow. `loadtest/` is its load generator, built standalone -- see `loadtest/README.md`.
+- The measurement work that used to live here as `benchmark-report/` and `loadtest/` (Alpine/musl, TLS, io_uring, QUIC, and the two-machine replication USB key) moved on 2026-11-27, with its history, to the benchmarks repo: `gitlab.com:manergi/benchmarks`, folder `frameworks/netty/`, checked out at `/home/fred/workspaces/manergi/benchmarks/frameworks/netty`. Start at its `benchmark-report/AGENTS.md`.
+- This branch still matters to it: `frameworks/netty/loadtest` builds against the `4.2.18.Final-SNAPSHOT` this fork installs into `~/.m2` (`./mvnw install -DskipTests -Pfast -T1C` here), and `.github/workflows/ci-tls-matrix.yml` runs the TLS matrix from this tree.
