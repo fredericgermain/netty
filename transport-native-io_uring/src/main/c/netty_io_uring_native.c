@@ -227,6 +227,11 @@ static jint netty_io_uring_duplicateFd(JNIEnv* env, jclass clazz, jint fd) {
     return duplicate < 0 ? -errno : duplicate;
 }
 
+static jint netty_io_uring_setPipeSize(JNIEnv* env, jclass clazz, jint fd, jint size) {
+    int res = fcntl(fd, F_SETPIPE_SZ, size);
+    return res < 0 ? -errno : res;
+}
+
 static jint netty_io_uring_close(JNIEnv* env, jclass clazz, jint fd) {
     if (close(fd) < 0) {
         // There is really nothing "sane" we can do when EINTR was reported on close. So just ignore it and
@@ -918,6 +923,7 @@ static const JNINativeMethod method_table[] = {
     {"kernelVersion", "()Ljava/lang/String;", (void *) netty_io_uring_kernel_version },
     {"getFd0", "(Ljava/lang/Object;)I", (void *) netty_io_uring_getFd0 },
     {"duplicateFd", "(I)I", (void *) netty_io_uring_duplicateFd },
+    {"setPipeSize", "(II)I", (void *) netty_io_uring_setPipeSize },
     {"ioUringRegisterBufRing", "(IISI)J", (void *) netty_io_uring_register_buf_ring },
     {"ioUringUnRegisterBufRing", "(IJIS)I", (void *) netty_io_uring_unregister_buf_ring },
     {"ioUringBufRingSize", "(I)I", (void *) netty_io_uring_buf_ring_size }

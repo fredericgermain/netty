@@ -29,6 +29,9 @@ final class IoUringFileRegion implements FileRegion {
 
     private static final short SPLICE_TO_PIPE = 1;
     private static final short SPLICE_TO_SOCKET = 2;
+    private static final int DEFAULT_PIPE_SIZE = 65536;
+    // The default of /proc/sys/fs/pipe-max-size, the most an unprivileged process may ask for.
+    private static final int MAX_PIPE_SIZE = 1024 * 1024;
 
     final DefaultFileRegion fileRegion;
     private FileDescriptor[] pipe;
@@ -43,6 +46,12 @@ final class IoUringFileRegion implements FileRegion {
         fileRegion.open();
         if (pipe == null) {
             pipe = FileDescriptor.pipe();
+            // A pipe holds 64 KiB by default, and every splice is run by a kernel worker thread: a larger pipe
+            // means fewer round trips for the same bytes. Best effort, the default size still works.
+            long wanted = Math.min(count() - transferred(), MAX_PIPE_SIZE);
+            if (wanted > DEFAULT_PIPE_SIZE) {
+                Native.setPipeSize(pipe[1].intValue(), (int) wanted);
+            }
         }
     }
 

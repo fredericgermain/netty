@@ -643,6 +643,11 @@ final class Native {
 
     static native int duplicateFd(int fd);
 
+    /**
+     * Sets the capacity of a pipe ({@code F_SETPIPE_SZ}). Returns the capacity the kernel chose, or a negative errno.
+     */
+    static native int setPipeSize(int fd, int size);
+
     static FileDescriptor newBlockingEventFd() {
         return new FileDescriptor(blockingEventFd());
     }
